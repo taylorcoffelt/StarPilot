@@ -142,6 +142,14 @@ def selected_legacy():
   return _selection is not None
 
 
+def driving_program_cache():
+  """The selected driving runtime's persistent program cache; None on a host, a compiler or another role."""
+  if _selection is None or _selection.get('purpose') == 'compiler' or _selection['role'] != 'driving':
+    return None
+  from openpilot.starpilot.models.runtime_bridge.program_cache import ProgramCache
+  return ProgramCache(Path(_selection['cache']))
+
+
 def _guard(chestnut):
   global _protection
   if _selection is None:

@@ -8,7 +8,7 @@ from functools import cached_property
 import os
 os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
 os.environ.setdefault('AM_POWER_LIMIT', '100')
-from openpilot.starpilot.models.runtime_bridge.runtime import prepare as prepare_model_runtime, selected_legacy
+from openpilot.starpilot.models.runtime_bridge.runtime import driving_program_cache, prepare as prepare_model_runtime, selected_legacy
 prepare_model_runtime('driving')
 from tinygrad.device import Buffer, Device
 from tinygrad.dtype import DType, dtypes
@@ -396,6 +396,9 @@ def main(demo=False):
 
   st = time.monotonic()
   cloudlog.warning("loading model")
+  program_cache = driving_program_cache()
+  if program_cache is not None:
+    cloudlog.warning(f"restored {program_cache.restore()} cached programs in {time.monotonic() - st:.2f}s")
   model = None
   big_prepared = None
 
@@ -496,6 +499,9 @@ def main(demo=False):
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
   release_compile_pool()
+  if program_cache is not None:
+    persist_start = time.monotonic()
+    cloudlog.warning(f"persisted {program_cache.persist()} cached programs in {time.monotonic() - persist_start:.2f}s")
   # gc stays off for the realtime loop, so drop the load's cyclic garbage once now
   gc.collect()
 

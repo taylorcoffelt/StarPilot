@@ -217,6 +217,13 @@ def test_big_worker_waits_before_load_and_failure_requests_fresh_small_process(c
     assert kwargs == ({} if chestnut else {"coherent_warp": None})
     return state(width, height, chestnut), "prepared-" + model_id
 
+  loads_at_program_cache = []
+  def models_loaded():
+    return sum(event in ("big", "small") for event in events)
+
+  program_cache = SimpleNamespace(restore=lambda: loads_at_program_cache.append(("restore", models_loaded())) or 0,
+                                  persist=lambda: loads_at_program_cache.append(("persist", models_loaded())) or 0)
+
   params, receipt = Mock(), Mock()
   from jetlink.openpilot.hooks import Hooks
   from openpilot.starpilot.models.jetlink_adapter import API
@@ -236,7 +243,7 @@ def test_big_worker_waits_before_load_and_failure_requests_fresh_small_process(c
          "CP": SimpleNamespace(brand="mock"), "demo": False,
          "wait_for_chestnut_power": lambda CP, timeout: events.append("power"),
          "jetlink_adapter": SimpleNamespace(hooks=lambda: hooks, coherent_warp=lambda: None), "drop_chestnut": Mock(),
-         "release_compile_pool": Mock(), "gc": Mock()}
+         "release_compile_pool": Mock(), "gc": Mock(), "driving_program_cache": lambda: program_cache}
   if laboratory:
     from openpilot.starpilot.models.laboratory_runner import LaboratoryPair
     pair = object.__new__(LaboratoryPair)
@@ -263,6 +270,7 @@ def test_big_worker_waits_before_load_and_failure_requests_fresh_small_process(c
     bind.assert_not_called()
     assert events.count("small") == int(custom or laboratory)
     params.put_bool.assert_called_once_with("ChestnutActive", False)
+    assert loads_at_program_cache == [("restore", 0)]
     return
   env.update(env["startup"]())
   bind.assert_not_called()
@@ -277,6 +285,7 @@ def test_big_worker_waits_before_load_and_failure_requests_fresh_small_process(c
     assert events.index("wait") < events.index("power") < events.index("big")
   assert env["drop_chestnut"].call_count == int(timeout)
   env["release_compile_pool"].assert_called_once_with()
+  assert loads_at_program_cache == [("restore", 0), ("persist", models_loaded())]
   env["gc"].collect.assert_called_once_with()
   params.put_bool.assert_any_call("ChestnutActive", not timeout)
   params.put_bool.assert_any_call("ChestnutLoading", False)
