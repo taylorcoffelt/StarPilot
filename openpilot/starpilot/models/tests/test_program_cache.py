@@ -136,3 +136,30 @@ def test_driving_program_cache_lives_in_the_runtime_cache():
     cache = runtime.driving_program_cache()
   assert cache is not None
   assert cache.path == Path("/data/starpilot-model-runtime/r/driving/m") / FILENAME
+
+
+def _raise_unexpected():
+  raise RuntimeError("unexpected unpickling failure")
+
+
+class RaisesWhenLoaded:
+  def __reduce__(self):
+    return _raise_unexpected, ()
+
+
+def test_any_unpickling_failure_discards_the_cache_without_failing_startup(tmp_path, isolated_programs):
+  path = tmp_path / FILENAME
+  path.write_bytes(pickle.dumps({"format": FORMAT, "entries": [pickle.dumps(RaisesWhenLoaded())]}))
+  path.chmod(0o600)
+  assert ProgramCache(tmp_path).restore() == 0
+  assert not path.exists()
+  assert not isolated_programs
+
+
+def test_failed_persist_never_fails_the_loaded_model(tmp_path, isolated_programs):
+  lower_one_kernel()
+  with patch("openpilot.starpilot.models.runtime_bridge.program_cache._write_private", side_effect=OSError("disk full")):
+    assert ProgramCache(tmp_path).persist() == 0
+  with patch("openpilot.starpilot.models.runtime_bridge.program_cache.pickle.dumps", side_effect=RecursionError):
+    assert ProgramCache(tmp_path).persist() == 0
+  assert not (tmp_path / FILENAME).exists()

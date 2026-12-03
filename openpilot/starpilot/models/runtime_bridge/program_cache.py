@@ -6,6 +6,7 @@ renderer and codegen config. A Chestnut start lowers the same host submissions o
 Trust: the file lives in the runtime's private cache directory beside tinygrad.db, which tinygrad already
 unpickles compiled binaries from; reads also require an owner-only regular file.
 """
+import contextlib
 import os
 import pickle
 import stat
@@ -16,8 +17,6 @@ from openpilot.common.swaglog import cloudlog
 FILENAME = 'programs.pkl'
 FORMAT = 1
 MAX_BYTES = 64 << 20
-# Truncated or foreign pickles surface as any of these; the file is then rebuilt on the next persist.
-_UNREADABLE = (EOFError, pickle.UnpicklingError, ValueError, TypeError, AttributeError, ImportError, IndexError, KeyError)
 
 
 def _compiled(key, program) -> bool:
@@ -64,20 +63,17 @@ class ProgramCache:
     """Seed tinygrad's program cache from disk. Returns the number of programs restored."""
     from tinygrad.codegen import to_program_cache
     try:
-      envelope = pickle.loads(_read_private(self.path))
-      if not isinstance(envelope, dict) or envelope.get('format') != FORMAT or not isinstance(envelope.get('entries'), list):
-        raise ValueError('Unknown program cache format')
-      entries = dict(pickle.loads(blob) for blob in envelope['entries'])
-      if not all(_compiled(key, program) for key, program in entries.items()):
-        raise ValueError('Program cache holds an uncompiled entry')
+      entries = self._read_entries()
     except FileNotFoundError:
-      return 0
-    except _UNREADABLE as e:
-      cloudlog.warning("discarding unreadable program cache: %s", e)
-      self.path.unlink(missing_ok=True)
       return 0
     except OSError:
       cloudlog.exception("program cache unavailable")
+      return 0
+    # The cache only saves time: unreadable contents of any kind fall back to normal lowering, never a failed start.
+    except Exception:
+      cloudlog.exception("discarding unreadable program cache")
+      with contextlib.suppress(OSError):
+        self.path.unlink(missing_ok=True)
       return 0
     for key, program in entries.items():
       to_program_cache.setdefault(key, program)
@@ -86,6 +82,23 @@ class ProgramCache:
 
   def persist(self) -> int:
     """Write every compiled program when this process lowered new ones. Returns the number written."""
+    try:
+      return self._write_entries()
+    # A loaded model must still start when its cache cannot be saved.
+    except Exception:
+      cloudlog.exception("program cache persist failed")
+      return 0
+
+  def _read_entries(self) -> dict:
+    envelope = pickle.loads(_read_private(self.path))
+    if not isinstance(envelope, dict) or envelope.get('format') != FORMAT or not isinstance(envelope.get('entries'), list):
+      raise ValueError('Unknown program cache format')
+    entries = dict(pickle.loads(blob) for blob in envelope['entries'])
+    if not all(_compiled(key, program) for key, program in entries.items()):
+      raise ValueError('Program cache holds an uncompiled entry')
+    return entries
+
+  def _write_entries(self) -> int:
     from tinygrad.codegen import to_program_cache
     compiled = {key: program for key, program in to_program_cache.items() if _compiled(key, program)}
     if compiled.keys() <= self.known:
@@ -100,10 +113,6 @@ class ProgramCache:
     if len(data) > MAX_BYTES:
       cloudlog.warning("program cache of %d bytes exceeds its bound; not persisted", len(data))
       return 0
-    try:
-      _write_private(self.path, data)
-    except OSError:
-      cloudlog.exception("program cache persist failed")
-      return 0
+    _write_private(self.path, data)
     self.known = frozenset(compiled)
     return len(blobs)
